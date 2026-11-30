@@ -3,7 +3,7 @@
 // The Resend key lives in config.php on the server (never in the repo).
 
 $ALLOWED_ORIGIN = 'https://apps.garcez.net';
-$GH_OWNER = 'ngarcez-burgee';
+$GH_OWNER = 'ardea-apps';
 $GH_REPO  = 'gbr-data';
 
 header('Access-Control-Allow-Origin: ' . $ALLOWED_ORIGIN);
