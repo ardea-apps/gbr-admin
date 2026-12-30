@@ -230,11 +230,10 @@
         <h2 style="color:var(--accent);">How to add a new club</h2>
         <ol class="steps">
           <li><span class="step-n">1</span>Fill in Club Name and Country — the slug and image filename are generated automatically.</li>
-          <li><span class="step-n">2</span>Rename your image file to match the generated filename, then save it to <strong style="color:var(--accent2)">burgees_data/images/</strong>.</li>
+          <li><span class="step-n">2</span>Choose the burgee image file. It is renamed to the generated filename and uploaded to the site when you click Add Club.</li>
           <li><span class="step-n">3</span>Tag the burgee using the tagging panel on the right.</li>
           <li><span class="step-n">4</span>Click <strong style="color:var(--accent2)">Add Club</strong>.</li>
           <li><span class="step-n">5</span>Click <strong style="color:var(--accent2)">Export &amp; Download</strong> when done — produces clubs_full.json, clubs.json and a backup spreadsheet.</li>
-          <li><span class="step-n">6</span>Upload all files via FileZilla.</li>
         </ol>
       </div>
       <div>
@@ -282,13 +281,9 @@
               <div class="slug-display">Save image as: <span id="new-image-preview">—</span></div>
             </div>
             <div class="form-group">
-              <label>Image Extension</label>
-              <select id="new-img-ext" onchange="updateNewSlug()">
-                <option value=".png">.png</option>
-                <option value=".gif">.gif</option>
-                <option value=".jpg">.jpg</option>
-                <option value=".webp">.webp</option>
-              </select>
+              <label>Burgee Image</label>
+              <input type="file" id="new-img-file" accept="image/png,image/gif,image/jpeg,image/webp,image/svg+xml" onchange="updateNewSlug()" />
+              <span class="form-note">Uploaded to the site on Add Club. Max 5 MB.</span>
             </div>
             <div class="form-group">
               <label>Year Founded</label>
@@ -441,6 +436,11 @@
             <input type="text" id="edit-image" oninput="updateEditImage()" />
             <span class="form-note">Filename only, e.g. newport-yacht-club.png</span>
           </div>
+          <div class="form-group full">
+            <label>Upload New Image</label>
+            <input type="file" id="edit-img-file" accept="image/png,image/gif,image/jpeg,image/webp,image/svg+xml" onchange="editImageChosen()" />
+            <span class="form-note">Replaces the image on the site when you save. Max 5 MB.</span>
+          </div>
         </div>
         <!-- Burgee preview -->
         <div style="margin-top:16px;border:1px solid var(--border);border-radius:8px;background:white;display:flex;align-items:center;justify-content:center;min-height:140px;overflow:hidden;">
@@ -463,6 +463,7 @@
 // ── GitHub API config ─────────────────────────────────────────
 const GH_OWNER = "ardea-apps";
 const GH_REPO  = "gbr-data";
+const GH_SITE_REPO = "gbr-site";   // images are published here (needs Contents write on this repo)
 let GH_PAT = "";
 
 const MAIL_ENDPOINT = "https://gbr-confirm.long-violet-0fc5.workers.dev";
@@ -518,6 +519,44 @@ async function ghPutFile(path, content, sha, message) {
     throw new Error(`GitHub PUT failed: ${path} — ${err.message}`);
   }
   return await r.json();
+}
+
+const IMG_EXTS = { "image/png":".png", "image/gif":".gif", "image/jpeg":".jpg", "image/webp":".webp", "image/svg+xml":".svg" };
+const IMG_MAX_BYTES = 5 * 1024 * 1024;
+
+function imageExt(file) { return file ? (IMG_EXTS[file.type] || null) : null; }
+
+function checkImageFile(file) {
+  if (!file) return null;
+  if (!imageExt(file)) return "Image must be PNG, GIF, JPG, WebP or SVG.";
+  if (file.size > IMG_MAX_BYTES) return "Image is larger than 5 MB.";
+  return null;
+}
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result.split(",")[1]);
+    reader.onerror = () => reject(new Error("Could not read the image file"));
+    reader.readAsDataURL(file);
+  });
+}
+
+// Upload (or replace) an image in the public site repo.
+async function ghPutImage(filename, file, message) {
+  const path = `burgees_data/images/${filename}`;
+  const url = `https://api.github.com/repos/${GH_OWNER}/${GH_SITE_REPO}/contents/${path}`;
+  let sha = null;
+  const head = await fetch(`${url}?t=${Date.now()}`, { headers: ghHeaders() });
+  if (head.ok) sha = (await head.json()).sha;
+  else if (head.status !== 404) throw new Error(`Image check failed (${head.status}). The token needs Contents write access to ${GH_SITE_REPO}.`);
+  const body = { message, content: await fileToBase64(file) };
+  if (sha) body.sha = sha;
+  const r = await fetch(url, { method: "PUT", headers: ghHeaders(), body: JSON.stringify(body) });
+  if (!r.ok) {
+    const err = await r.json().catch(() => ({}));
+    throw new Error(`Image upload failed (${r.status}): ${err.message || ""}. The token needs Contents write access to ${GH_SITE_REPO}.`);
+  }
 }
 
 async function ghDeleteFile(path, sha, message) {
@@ -847,19 +886,20 @@ function makeSlug(name, country, excludeIdx=-1) {
   return suffix ? `${base}-${suffix}` : base;
 }
 
+function newImageExt() { return imageExt(document.getElementById("new-img-file").files[0]) || ""; }
+
 function updateNewSlug() {
   const name = document.getElementById("new-name").value.trim();
   const country = document.getElementById("new-country").value.trim();
-  const ext = document.getElementById("new-img-ext").value;
   const slug = makeSlug(name, country);
   document.getElementById("new-slug").value = slug;
-  document.getElementById("new-image-preview").textContent = slug ? `${slug}${ext}` : "—";
+  updateImagePreview();
 }
 
 function updateImagePreview() {
   const slug = document.getElementById("new-slug").value.trim();
-  const ext = document.getElementById("new-img-ext").value;
-  document.getElementById("new-image-preview").textContent = slug ? `${slug}${ext}` : "—";
+  const ext = newImageExt();
+  document.getElementById("new-image-preview").textContent = slug && ext ? `${slug}${ext}` : (slug ? "(no image chosen)" : "—");
 }
 
 function updateEditSlug() {
@@ -938,7 +978,10 @@ async function addClub() {
   if (!name) { showMsg("add-msg","Club name is required.","err"); return; }
   collectNewTags();
   const country = document.getElementById("new-country").value.trim();
-  const ext = document.getElementById("new-img-ext").value;
+  const imgFile = document.getElementById("new-img-file").files[0] || null;
+  const imgErr = checkImageFile(imgFile);
+  if (imgErr) { showMsg("add-msg", imgErr, "err"); return; }
+  const ext = imageExt(imgFile) || "";
   const slug = document.getElementById("new-slug").value || makeSlug(name, country);
   clubs.push({
     name, slug,
@@ -951,11 +994,12 @@ async function addClub() {
     contact_name:  [document.getElementById("new-contact-first").value.trim(), document.getElementById("new-contact-last").value.trim()].filter(Boolean).join(" "),
     contact_email: document.getElementById("new-contact-email").value.trim(),
     year_founded:  document.getElementById("new-year-founded").value ? parseInt(document.getElementById("new-year-founded").value) : undefined,
-    burgee_local:  slug ? `images/${slug}${ext}` : "",
+    burgee_local:  slug && ext ? `images/${slug}${ext}` : "",
     date_added:    todayISO(),
     ...newTags,
   });
   ["new-name","new-year-founded","new-website","new-country","new-city","new-region","new-contact-first","new-contact-last","new-contact-email","new-slug"].forEach(id=>document.getElementById(id).value="");
+  document.getElementById("new-img-file").value="";
   document.getElementById("new-image-preview").textContent="—";
   newTags = {color_primary:'',color_secondary:'',color_tertiary:'',burgee_shape:'',symbols:'',has_border:'no',organization:'',tag_notes:''};
   buildTagPanel("new-tag-panel", newTags, "new");
@@ -966,8 +1010,12 @@ async function addClub() {
   const newClub = clubs[clubs.length - 1];
   const addPath = `clubs/${newClub.slug}.json`;
   try {
+    if (imgFile) {
+      showMsg("add-msg","⏳ Uploading image...","ok",false);
+      await ghPutImage(`${slug}${ext}`, imgFile, `Add image for ${newClub.name}`);
+    }
     await ghPutFile(addPath, JSON.stringify(newClub, null, 2), null, `Add ${newClub.name}`);
-    showMsg("add-msg",`✓ "${name}" added and saved to GitHub!`,"ok");
+    showMsg("add-msg",`✓ "${name}" added and saved to GitHub!${imgFile ? " Image is live in about a minute." : ""}`,"ok");
     await sendConfirmationEmail(newClub);
   } catch(e) {
     showMsg("add-msg",`✓ Added locally but GitHub failed: ${e.message}`,"err");
@@ -1037,7 +1085,34 @@ function updateEditImage() {
   }
 }
 
-function closeModal() { document.getElementById("edit-modal").classList.remove("open"); }
+let editLocalPreviewUrl = null;
+
+function editImageChosen() {
+  const file = document.getElementById("edit-img-file").files[0];
+  if (!file) { updateEditImage(); return; }
+  const err = checkImageFile(file);
+  const img = document.getElementById("edit-burgee-img");
+  const placeholder = document.getElementById("edit-burgee-placeholder");
+  if (err) {
+    document.getElementById("edit-img-file").value = "";
+    alert(err);
+    return;
+  }
+  const ext = imageExt(file);
+  const slug = document.getElementById("edit-slug").value.trim();
+  const current = document.getElementById("edit-image").value.trim();
+  // Keep the current filename if the extension matches (replaces the file); otherwise use slug + new extension.
+  const keep = current && current.toLowerCase().endsWith(ext);
+  document.getElementById("edit-image").value = keep ? current : `${slug}${ext}`;
+  if (editLocalPreviewUrl) URL.revokeObjectURL(editLocalPreviewUrl);
+  editLocalPreviewUrl = URL.createObjectURL(file);
+  img.onerror = null;
+  img.src = editLocalPreviewUrl;
+  img.style.display = "block";
+  placeholder.style.display = "none";
+}
+
+function closeModal() { document.getElementById("edit-modal").classList.remove("open"); document.getElementById("edit-img-file").value = ""; }
 
 function collectEditTags() {
   editTags.tag_notes = document.getElementById("edit-tag-notes")?.value.trim() || "";
@@ -1046,6 +1121,9 @@ function collectEditTags() {
 async function saveEdit() {
   collectEditTags();
   const idx     = parseInt(document.getElementById("edit-index").value);
+  const editFile = document.getElementById("edit-img-file").files[0] || null;
+  const editErr = checkImageFile(editFile);
+  if (editErr) { alert(editErr); return; }
   showMsg("table-msg", "⏳ Saving to GitHub...", "ok", false);
   const imgFile = document.getElementById("edit-image").value.trim();
   const country = document.getElementById("edit-country").value.trim();
@@ -1071,6 +1149,9 @@ async function saveEdit() {
 
   // Push to GitHub
   try {
+    if (editFile) {
+      await ghPutImage(imgFile, editFile, `Update image for ${updated.name}`);
+    }
     const path = `clubs/${updated.slug}.json`;
     let sha = null;
     try { const existing = await ghGetFile(path); sha = existing.sha; } catch(e) {}
@@ -1082,7 +1163,7 @@ async function saveEdit() {
         await ghDeleteFile(`clubs/${oldSlug}.json`, old.sha, `Remove old slug ${oldSlug}`);
       } catch(e) {}
     }
-    showMsg("table-msg", `✓ Saved "${updated.name}" to GitHub`, "ok");
+    showMsg("table-msg", `✓ Saved "${updated.name}" to GitHub${editFile ? ". New image is live in about a minute." : ""}`, "ok");
   } catch(e) {
     showMsg("table-msg", `⚠ Saved locally but GitHub failed: ${e.message}`, "err");
   }
